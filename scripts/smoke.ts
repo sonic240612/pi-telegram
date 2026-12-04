@@ -18,7 +18,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, existsSync, readFileSync, statS
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { draftHtml, mdToHtml, toHtmlChunks } from "../src/format.ts";
-import { TelegramBot } from "../src/telegram.ts";
+import { DraftManager } from "../src/draft.ts";
+import { TelegramBot, TelegramError } from "../src/telegram.ts";
 import { langFromTelegramCode } from "../src/i18n.ts";
 import { inheritedLanguage, winAclArgs } from "../src/config.ts";
 import { claim, LEASE_HEARTBEAT_MS, LEASE_TTL_MS, processMissing, readState, release, shouldTakeOver, type BridgeOwner } from "../src/lease.ts";
@@ -2301,6 +2302,37 @@ check(
 	"an install that already has chats keeps speaking korean",
 	inheritedLanguage([{ chatId: 1 }], undefined) === "ko" && inheritedLanguage([], undefined) === undefined && inheritedLanguage([{ chatId: 1 }], "en") === "en",
 );
+
+// 26. a transient network failure while editing a streaming draft or live board must never leave
+// an unhandled rejection (Node exits on those) and must keep the draft usable once the link is back.
+{
+	let failEdits = true;
+	let editAttempts = 0;
+	const flakyBot = {
+		sendSafe: async () => ({ message_id: 9001 }),
+		editSafe: async () => {
+			editAttempts += 1;
+			if (failEdits) throw new TelegramError("editMessageText", 0, "network failure — TypeError: fetch failed");
+			return true;
+		},
+		deleteMessage: async () => true,
+	} as unknown as TelegramBot;
+	const flakyDrafts = new DraftManager(() => flakyBot, 20);
+	await flakyDrafts.update(777, "first draft");
+	await sleep(30);
+	await flakyDrafts.update(777, "second edit drops on the wire");
+	await flakyDrafts.update(777, "third edit queued on timer");
+	await sleep(60);
+	check("a failed live draft edit never crashes or drops the draft", editAttempts >= 2 && flakyDrafts.activeMessageId(777) === 9001, `attempts=${editAttempts}`);
+	failEdits = false;
+	const recoveredId = await flakyDrafts.finalize(777, "final recovered text");
+	check("and the draft still finalizes cleanly once the network recovers", recoveredId === 9001, String(recoveredId));
+
+	failEdits = true;
+	await flakyDrafts.update(778, "another draft");
+	const failedFinal = await flakyDrafts.finalize(778, "final fails");
+	check("a finalize that fails on the wire returns undefined so the caller can send a regular message", failedFinal === undefined, String(failedFinal));
+}
 
 check("nothing the bridge does leaves an unhandled rejection", unhandled.length === 0, JSON.stringify(unhandled.slice(0, 3)));
 server.close();

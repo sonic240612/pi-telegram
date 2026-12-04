@@ -67,7 +67,7 @@ export class DraftManager {
 		if (text === draft.text) return;
 		const sinceEdit = Date.now() - draft.lastEditAt;
 		if (sinceEdit >= this.editIntervalMs) {
-			this.applyNow(chatId, draft, text);
+			void this.applyNow(chatId, draft, text);
 			return;
 		}
 		draft.pendingText = text;
@@ -78,7 +78,7 @@ export class DraftManager {
 			current.timer = undefined;
 			const pending = current.pendingText;
 			current.pendingText = undefined;
-			if (pending) this.applyNow(chatId, current, pending);
+			if (pending) void this.applyNow(chatId, current, pending);
 		}, this.editIntervalMs - sinceEdit);
 		timer.unref?.();
 		draft.timer = timer;
@@ -89,16 +89,26 @@ export class DraftManager {
 		return Boolean(this.drafts.get(chatId)?.sealed);
 	}
 
-	private applyNow(chatId: number, draft: DraftState, text: string): void {
+	private applyNow(chatId: number, draft: DraftState, text: string): Promise<boolean> {
 		const bot = this.bot();
-		if (!bot) return;
+		if (!bot) return Promise.resolve(false);
 		draft.lastEditAt = Date.now();
 		draft.text = text;
 		if (!isPlaceholder(text)) draft.hasContent = true;
-		draft.chain = draft.chain.then(async () => {
-			const ok = await bot.editSafe(chatId, draft.messageId, text);
-			if (!ok) this.drafts.delete(chatId);
-		});
+		let edited = false;
+		const next = draft.chain
+			.catch(() => undefined)
+			.then(async () => {
+				try {
+					const ok = await bot.editSafe(chatId, draft.messageId, text);
+					if (!ok && this.drafts.get(chatId) === draft) this.drafts.delete(chatId);
+					edited = ok;
+				} catch {
+					/* transient network errors on live edits must not leave an unhandled rejection on the chain */
+				}
+			});
+		draft.chain = next;
+		return next.then(() => edited);
 	}
 
 	/** Finalize the draft with the complete text and retire it as history. Returns the message id. */
@@ -109,9 +119,8 @@ export class DraftManager {
 		draft.timer = undefined;
 		draft.sealed = true;
 		if (!isPlaceholder(text)) draft.hasContent = true;
-		this.applyNow(chatId, draft, text);
-		await draft.chain.catch(() => undefined);
-		return draft.messageId;
+		const edited = await this.applyNow(chatId, draft, text);
+		return edited ? draft.messageId : undefined;
 	}
 
 	/**

@@ -97,8 +97,8 @@ export class QuestionnaireBridge {
 
 	register(bus: EventBusLike): void {
 		this.bus = bus;
-		bus.on(ASK_PROMPT_EVENT, (data) => void this.onPrompt(data));
-		bus.on(ASK_BLOCKED_EVENT, (data) => void this.onBlocked(data));
+		bus.on(ASK_PROMPT_EVENT, (data) => void this.onPrompt(data).catch((error) => this.dbg("prompt handler failed", error instanceof Error ? error.message : String(error))));
+		bus.on(ASK_BLOCKED_EVENT, (data) => void this.onBlocked(data).catch((error) => this.dbg("blocked handler failed", error instanceof Error ? error.message : String(error))));
 		bus.on(ASK_ANSWER_RESULT_EVENT, (data) => this.onAnswerResult(data));
 	}
 

@@ -220,9 +220,11 @@ export class TelegramBridge implements Hub {
 			this.refreshStatus();
 			// a shutdown for the previous session may still be unwinding; reconnect once it has settled
 			if (this.stopping) {
-				void this.stopping.then(() => {
-					if (!this.bot && !this.disabled) void this.autoStart();
-				});
+				void this.stopping
+					.catch(() => undefined)
+					.then(() => {
+						if (!this.bot && !this.disabled) void this.autoStart();
+					});
 				return;
 			}
 			if (!this.bot) void this.autoStart();
@@ -255,14 +257,14 @@ export class TelegramBridge implements Hub {
 			this.dbg("compaction started", event.reason);
 			// Fire and forget: this handler must not return a compaction result, and a slow chat
 			// must never hold up pi's own compaction.
-			void this.announceCompaction(event.reason, event.willRetry);
+			void this.announceCompaction(event.reason, event.willRetry).catch(() => undefined);
 		});
 		this.pi.on("session_compact", (event) => {
-			void this.announceCompactionDone(event.compactionEntry, event.reason);
+			void this.announceCompactionDone(event.compactionEntry, event.reason).catch(() => undefined);
 			this.releaseContextBusy("compacted");
 		});
 		this.pi.on("session_compact_failed", (event) => {
-			void this.announceCompactionFailed(event);
+			void this.announceCompactionFailed(event).catch(() => undefined);
 			this.releaseContextBusy(event.aborted ? "compaction aborted" : `compaction failed: ${event.errorMessage ?? "?"}`);
 		});
 		this.pi.on("turn_start", remember);
@@ -812,7 +814,7 @@ export class TelegramBridge implements Hub {
 	/** Heartbeat: keeps our line in the roster, notices a takeover, and takes over when it is free. */
 	private startLeaseTick(): void {
 		if (this.leaseTimer) return;
-		this.leaseTimer = setInterval(() => void this.leaseTick(), LEASE_HEARTBEAT_MS);
+		this.leaseTimer = setInterval(() => void this.leaseTick().catch((error) => this.dbg("lease tick failed", errorMessage(error))), LEASE_HEARTBEAT_MS);
 		this.leaseTimer.unref?.();
 	}
 
@@ -1303,7 +1305,7 @@ export class TelegramBridge implements Hub {
 		if (this.contextBusy === busy) return;
 		this.contextBusy = busy;
 		this.dbg("context busy", busy, reason);
-		if (!busy) void this.releaseHeldPrompts(reason);
+		if (!busy) void this.releaseHeldPrompts(reason).catch((error) => this.reportError("held prompts", error));
 	}
 
 	/** pi blocks prompts while it compacts, so the chat is told what it is waiting for. */
@@ -1351,7 +1353,7 @@ export class TelegramBridge implements Hub {
 	private releaseContextBusy(reason: string): void {
 		this.contextBusy = false;
 		this.dbg("context free", reason, "held:", this.heldPrompts.length);
-		void this.releaseHeldPrompts(reason);
+		void this.releaseHeldPrompts(reason).catch((error) => this.reportError("held prompts", error));
 	}
 
 	/** Deliver everything Telegram parked while pi was busy rebuilding its context. */
@@ -1366,20 +1368,20 @@ export class TelegramBridge implements Hub {
 				void this.bot?.sendChatAction(entry.chatId, "typing");
 			} catch (error) {
 				this.reportError("held prompt", error);
-				await this.sendHtml(entry.chatId, (lang) => `⚠️ ${pick(lang, "압축 뒤에 보내려던 메시지를 전달하지 못했어요", "the message parked behind the compaction could not be delivered")}: ${escapeHtml(redactSecrets(errorMessage(error)))}`);
+				await this.sendHtml(entry.chatId, (lang) => `⚠️ ${pick(lang, "압축 뒤에 보내려던 메시지를 전달하지 못했어요", "the message parked behind the compaction could not be delivered")}: ${escapeHtml(redactSecrets(errorMessage(error)))}`).catch(() => undefined);
 			}
 		}
 		this.dbg("held prompts released", reason, held.length);
 		const perChat = new Map<number, number>();
 		for (const entry of held) perChat.set(entry.chatId, (perChat.get(entry.chatId) ?? 0) + 1);
 		for (const [chat, count] of perChat)
-			await this.sendHtml(chat, (lang) => `✅ <i>${pick(lang, `압축 끝 — 기다리던 메시지 ${count}개를 pi에 보냈어요.`, `compaction over — the ${count} waiting message(s) went to pi.`)}</i>`);
+			await this.sendHtml(chat, (lang) => `✅ <i>${pick(lang, `압축 끝 — 기다리던 메시지 ${count}개를 pi에 보냈어요.`, `compaction over — the ${count} waiting message(s) went to pi.`)}</i>`).catch(() => undefined);
 	}
 
 	private watchPrompt(chatId: number): void {
 		this.clearPromptWatch();
 		this.lastPromptAt = Date.now();
-		const timer = setTimeout(() => void this.promptStall(chatId), PROMPT_WATCHDOG_MS);
+		const timer = setTimeout(() => void this.promptStall(chatId).catch(() => undefined), PROMPT_WATCHDOG_MS);
 		timer.unref?.();
 		this.promptWatch = { chatId, startedAt: Date.now(), timer };
 		this.dbg("prompt watch armed", chatId);
@@ -1416,7 +1418,7 @@ export class TelegramBridge implements Hub {
 			chatId,
 			(lang) =>
 				`⚠️ <b>${pick(lang, "프롬프트가 pi에서 실행되지 않았어요", "pi never ran that prompt")}</b>\n${pick(lang, "모델", "model")} <code>${escapeHtml(model ?? pick(lang, "없음", "none"))}</code> · ${escapeHtml(why(lang))}\n${pick(lang, "/status 로 상태를 확인하세요.", "check /status for details.")}${this.lastError ? `\n${pick(lang, "마지막 브리지 오류", "last bridge error")}: ${escapeHtml(redactSecrets(truncate(this.lastError, 200)))}` : ""}`,
-		);
+		).catch(() => undefined);
 	}
 
 	private async collectAttachments(chatId: number, message: TgMessage): Promise<{ images: ImagePart[]; texts: string[] }> {
